@@ -1,3 +1,12 @@
+Precision 1.0:
+Refactor: Broke DoConstraint into per-mode handler functions with dispatch table.
+Refactor: All cvar reads collected into a ctx object at start of DoConstraint.
+Refactor: ProcessConstraintEnt extracted with early-return guard clauses.
+Refactor: ApplySliderFix helper extracted from inline slider stabilization code.
+Refactor: Rotation state (axis, angle accumulators, oldPos) moved into self.rot object.
+Refactor: MODE_* enum constants replace magic mode numbers throughout.
+Refactor: pairs -> ipairs for all TaggedEnts/TargetEnts array loops.
+
 Precision 0.98:
 Fixed: Crash bug with 0 rotation snap.
 Added: Transparency when selecting, to make entire contraption option more useful.

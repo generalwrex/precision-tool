@@ -1,6 +1,6 @@
 
 TOOL.Category		= "Constraints"
-TOOL.Name			= "#Precision"
+TOOL.Name			= "#tool.precision.name"
 TOOL.Command		= nil
 TOOL.ConfigName		= ""
 
@@ -29,7 +29,7 @@ TOOL.ClientConVar[ "nudge" ]			= "25"
 TOOL.ClientConVar[ "nudgepercent" ]		= "1"
 TOOL.ClientConVar[ "disablesliderfix" ]	= "0"
 
-//adv ballsocket
+--adv ballsocket
 TOOL.ClientConVar[ "XRotMin" ]		= "-180"
 TOOL.ClientConVar[ "XRotMax" ]		= "180"
 TOOL.ClientConVar[ "YRotMin" ]		= "-180"
@@ -41,7 +41,7 @@ TOOL.ClientConVar[ "YRotFric" ]		= "0"
 TOOL.ClientConVar[ "ZRotFric" ]		= "0"
 TOOL.ClientConVar[ "FreeMov" ]		= "0"
 
-//Removal
+--Removal
 TOOL.ClientConVar[ "removal_nocollide" ]	= "1"
 TOOL.ClientConVar[ "removal_weld" ]	 		= "1"
 TOOL.ClientConVar[ "removal_axis" ]	 		= "1"
@@ -58,13 +58,50 @@ TOOL.ClientConVar[ "nudgeundo" ]		= "0"
 TOOL.ClientConVar[ "moveundo" ]			= "1"
 TOOL.ClientConVar[ "rotateundo" ]		= "1"
 
+local math = math
+local util = util
+local vector_up = vector_up
+local vector_origin = vector_origin
+local vector_front = Vector(0, 1, 0)
+
+local MODE_NAMES = { "apply", "rotate", "move", "weld", "axis", "ballsocket", "adv. ballsocket", "slider", "parenting", "repair", "constraint removal" }
+
+local MODE_APPLY    = 1
+local MODE_ROTATE   = 2
+local MODE_MOVE     = 3
+local MODE_WELD     = 4
+local MODE_AXIS     = 5
+local MODE_BSOCK    = 6
+local MODE_ADVBSOCK = 7
+local MODE_SLIDER   = 8
+local MODE_PARENT   = 9
+local MODE_REPAIR   = 10
+local MODE_REMOVE   = 11
+
+local function snap45( ang )
+	ang.p = math.Round( ang.p / 45 ) * 45
+	ang.r = math.Round( ang.r / 45 ) * 45
+	ang.y = math.Round( ang.y / 45 ) * 45
+	return ang
+end
+
+function TOOL:GetFaceDepth( ent, norm )
+	local mins, maxs = ent:OBBMins(), ent:OBBMaxs()
+	if self:WithinABit( norm, ent:GetForward() ) then
+		return math.abs( maxs.x - mins.x ) - 0.5
+	elseif self:WithinABit( norm, ent:GetRight() ) then
+		return math.abs( maxs.y - mins.y ) - 0.5
+	end
+	return math.abs( maxs.z - mins.z ) - 0.5
+end
+
 function TOOL:DoParent( Ent1, Ent2 )
 	local TempEnt = Ent2
-	if !(Ent1 && Ent1:IsValid() && Ent1:EntIndex() != 0) then
+	if not (Ent1 and Ent1:IsValid() and Ent1:EntIndex() ~= 0) then
 		self:SendMessage( "Oops, First Target was world or something invalid" )
 		return
 	end
-	if !(Ent2 && Ent2:IsValid() && Ent2:EntIndex() != 0) then
+	if not (Ent2 and Ent2:IsValid() and Ent2:EntIndex() ~= 0) then
 		self:SendMessage( "Oops, Second Target was world or something invalid" )
 		return
 	end
@@ -81,15 +118,15 @@ function TOOL:DoParent( Ent1, Ent2 )
 		Phys1:EnableCollisions( false )
 	end
 	while true do
-		if ( !TempEnt:GetParent():IsValid() ) then
+		if ( not TempEnt:GetParent():IsValid() ) then
 			Ent1:SetParent( Ent2 )
 			if self:GetClientNumber( "entirecontrap" ) == 0 then self:SendMessage( "Parent Set." ) end
 			Phys1:Wake()
 			break
 		elseif ( TempEnt:GetParent() == Ent1 ) then
 			UndoParent( TempEnt )
-			timer.Simple( 0.1, function()//delay to stop crash
-				Ent1.SetParent( Ent1, Ent2)
+			timer.Simple( 0.1, function() -- break closed parent loop without crashing
+				Ent1:SetParent( Ent2 )
 			end)
 			self:SendMessage( "Oops, Closed Parent Loop Detected; Broken loop and set parent." )
 			break
@@ -98,7 +135,6 @@ function TOOL:DoParent( Ent1, Ent2 )
 		end
 	end
 	Phys1:Wake()
-	//Phys1:UpdateShadow(Ent1:GetAngles(),Ent1:GetAngles())
 end
 
 function TOOL:UndoParent( Ent1 )
@@ -110,47 +146,40 @@ function TOOL:UndoParent( Ent1 )
 	if Phys1:IsValid() then
 		Phys1:EnableCollisions( true )
 		Phys1:Wake()
-		//Phys1:UpdateShadow(Ent1:GetAngles(),Ent1:GetAngles())
 	end
 end
 
-function TOOL:DoApply(CurrentEnt, FirstEnt, autorotate, nocollideall, ShadowDisable )
+function TOOL:DoApply(CurrentEnt, FirstEnt, autorotate, nocollideall, ShadowDisable, physdis, disablephysgun )
 	local CurrentPhys = CurrentEnt:GetPhysicsObject()
 	
-	//local col = CurrentEnt:GetCollisionGroup()
-	//col = 19
-	//CurrentEnt:SetCollisionGroup(col)
-	//self:SendMessage("New group: "..col)
-	
-	//if ( CurrentPhys:IsDragEnabled() ) then
-	//end
-	//CurrentPhys:SetAngleDragCoefficient(1.05)
-	//CurrentPhys:SetDragCoefficient(1.05)
-	
 	if ( autorotate ) then
-		if ( CurrentEnt == FirstEnt ) then//Snap-rotate original object first.  Rest needs to rotate around it.
-			local angle = CurrentPhys:RotateAroundAxis( Vector( 0, 0, 1 ), 0 )
+		if ( CurrentEnt == FirstEnt ) then -- snap-rotate original first; rest orbits around it
+			local angle = CurrentPhys:RotateAroundAxis( vector_up, 0 )
 			self.anglechange = Vector( angle.p - (math.Round(angle.p/45))*45, angle.r - (math.Round(angle.r/45))*45, angle.y - (math.Round(angle.y/45))*45 )
 			if ( table.Count(self.TaggedEnts) == 1 ) then
 				angle.p = (math.Round(angle.p/45))*45
-				angle.r = (math.Round(angle.r/45))*45//Only rotate on these axies if it's singular.
+				angle.r = (math.Round(angle.r/45))*45--Only rotate on these axies if it's singular.
 			end
 			angle.y = (math.Round(angle.y/45))*45
 			CurrentPhys:SetAngles( angle )
 		else
-			local distance = math.sqrt(math.pow((CurrentEnt:GetPos().X-FirstEnt:GetPos().X),2)+math.pow((CurrentEnt:GetPos().Y-FirstEnt:GetPos().Y),2))
-			local theta = math.atan((CurrentEnt:GetPos().Y-FirstEnt:GetPos().Y) / (CurrentEnt:GetPos().X-FirstEnt:GetPos().X)) - math.rad(self.anglechange.Z)
-			if (CurrentEnt:GetPos().X-FirstEnt:GetPos().X) < 0 then
-				CurrentEnt:SetPos( Vector( FirstEnt:GetPos().X - (distance*(math.cos(theta))), FirstEnt:GetPos().Y - (distance*(math.sin(theta))), CurrentEnt:GetPos().Z ) )
-			else
-				CurrentEnt:SetPos( Vector( FirstEnt:GetPos().X + (distance*(math.cos(theta))), FirstEnt:GetPos().Y + (distance*(math.sin(theta))), CurrentEnt:GetPos().Z ) )
-			end
-			CurrentPhys:SetAngles( CurrentPhys:RotateAroundAxis( Vector( 0, 0, -1 ), self.anglechange.Z ) )
+			local cp = CurrentEnt:GetPos()
+			local fp = FirstEnt:GetPos()
+			local dx = cp.x - fp.x
+			local dy = cp.y - fp.y
+			local distance = math.sqrt(dx*dx + dy*dy)
+			local theta = math.atan2(dy, dx) - math.rad(self.anglechange.z)
+			CurrentEnt:SetPos( Vector(
+				fp.x + distance * math.cos(theta),
+				fp.y + distance * math.sin(theta),
+				cp.z
+			) )
+			CurrentPhys:SetAngles( CurrentPhys:RotateAroundAxis( -vector_up, self.anglechange.z ) )
 		end
 	end
 
-	CurrentPhys:EnableCollisions( !nocollideall )
-	CurrentEnt:DrawShadow( !ShadowDisable )
+	CurrentPhys:EnableCollisions( not nocollideall )
+	CurrentEnt:DrawShadow( not ShadowDisable )
 	if physdis then
 		CurrentEnt:SetMoveType(MOVETYPE_NONE)
 		CurrentEnt.PhysgunDisabled = disablephysgun
@@ -174,24 +203,23 @@ function TOOL:CreateUndo(constraint,undoname)
 end
 
 function TOOL:UndoRepairToggle()
-	for key,CurrentEnt in pairs(self.TaggedEnts) do
+	for _, CurrentEnt in ipairs(self.TaggedEnts) do
 		if ( CurrentEnt and CurrentEnt:IsValid() ) then
-			if !(CurrentEnt == Ent2 ) then
-				local CurrentPhys = CurrentEnt:GetPhysicsObject()
-				if ( CurrentPhys:IsValid() && !CurrentEnt:GetParent():IsValid() ) then//parent?
-					if ( CurrentEnt:GetPhysicsObjectCount() < 2 ) then //not a ragdoll
-						if ( CurrentEnt:GetCollisionGroup() == COLLISION_GROUP_WORLD ) then
-							CurrentEnt:SetCollisionGroup( COLLISION_GROUP_NONE )
-						elseif ( CurrentEnt:GetCollisionGroup() == COLLISION_GROUP_NONE ) then
-							CurrentEnt:SetCollisionGroup( COLLISION_GROUP_WORLD )
-						end
-						if ( speeddamp == 0 && angledamp == 0 ) then
-							CurrentPhys:SetDamping( 5, 5 )
-						elseif ( speeddamp == 5 && angledamp == 5 ) then
-							CurrentPhys:SetDamping( 0, 0 )
-						end
-						CurrentPhys:Wake()
+			local CurrentPhys = CurrentEnt:GetPhysicsObject()
+			if ( CurrentPhys:IsValid() and not CurrentEnt:GetParent():IsValid() ) then
+				if ( CurrentEnt:GetPhysicsObjectCount() < 2 ) then -- skip ragdolls
+					if ( CurrentEnt:GetCollisionGroup() == COLLISION_GROUP_WORLD ) then
+						CurrentEnt:SetCollisionGroup( COLLISION_GROUP_NONE )
+					elseif ( CurrentEnt:GetCollisionGroup() == COLLISION_GROUP_NONE ) then
+						CurrentEnt:SetCollisionGroup( COLLISION_GROUP_WORLD )
 					end
+					local speeddamp, angledamp = CurrentPhys:GetDamping()
+					if ( speeddamp == 0 and angledamp == 0 ) then
+						CurrentPhys:SetDamping( 5, 5 )
+					elseif ( speeddamp == 5 and angledamp == 5 ) then
+						CurrentPhys:SetDamping( 0, 0 )
+					end
+					CurrentPhys:Wake()
 				end
 			end
 		end
@@ -199,197 +227,189 @@ function TOOL:UndoRepairToggle()
 	self.RepairTodo = false
 end
 
-function TOOL:DoConstraint(mode)
-	self:SetStage(0)
-	// Get information we're about to use
-	local Ent1,  Ent2  = self:GetEnt(1),    self:GetEnt(2)
+local function ApplySliderFix( ent1, ent2, bone1, bone2, lpos1, lpos2 )
+	local c2 = constraint.AdvBallsocket( ent1, ent2, bone1, bone2, lpos1, lpos2, 0, 0, 0, -180, -180, 0, 180, 180, 50, 0, 0, 1, 0 )
+	local c3 = constraint.AdvBallsocket( ent1, ent2, bone1, bone2, lpos1, lpos2, 0, 0, -180, 0, -180, 180, 0, 180, 0, 50, 0, 1, 0 )
+	local c4 = constraint.AdvBallsocket( ent1, ent2, bone1, bone2, lpos1, lpos2, 0, 0, -180, -180, 0, 180, 180, 0, 0, 0, 50, 1, 0 )
+	return c2, c3, c4
+end
 
-	if ( !Ent1:IsValid() || CLIENT ) then
-		self:ClearObjects()
-		return false//Something happened to original target, don't continue
-	end
-	// Get client's CVars
-	local forcelimit 	= self:GetClientNumber( "forcelimit", 0 )
-	local freeze		= util.tobool( self:GetClientNumber( "freeze", 1 ) )
-	local nocollide		= self:GetClientNumber( "nocollide", 0 )
-	local nocollideall	= util.tobool( self:GetClientNumber( "nocollideall", 0 ) )
-	local torquelimit	= self:GetClientNumber( "torquelimit", 0 )
-	local width			= self:GetClientNumber( "width", 1 )
-	local friction		= self:GetClientNumber( "friction", 0 )
-	local physdis		= util.tobool( self:GetClientNumber( "physdisable", 0 ) )
-	local ShadowDisable = util.tobool( self:GetClientNumber( "ShadowDisable", 0 ) )
-	local autorotate 	= util.tobool(self:GetClientNumber( "autorotate",1 ))
-	local removal_nocollide 	= util.tobool(self:GetClientNumber( "removal_nocollide",1 ))
-	local removal_weld 	= util.tobool(self:GetClientNumber( "removal_weld",1 ))
-	local removal_axis 	= util.tobool(self:GetClientNumber( "removal_axis",1 ))
-	local removal_ballsocket 	= util.tobool(self:GetClientNumber( "removal_ballsocket",1 ))
-	local removal_advballsocket 	= util.tobool(self:GetClientNumber( "removal_advballsocket",1 ))
-	local removal_slider 	= util.tobool(self:GetClientNumber( "removal_slider",1 ))
-	local removal_parent 	= util.tobool(self:GetClientNumber( "removal_parent",1 ))
-	local removal_other 	= util.tobool(self:GetClientNumber( "removal_other",1 ))
-	local Bone1 = self:GetBone(1)
-	local LPos1 = self:GetLocalPos(1)
-	local Bone2 = nil
-	local LPos2 = nil
-	if ( Ent2 && (Ent2:IsValid() || Ent2:IsWorld()) ) then
-		Bone2 = self:GetBone(2)
-		LPos2 = self:GetLocalPos(2)
-	end
-	local Phys1 = self:GetPhys(1)
-	
-	local NumApp = 0
-	
+local function HandleApply( tool, ent, ctx )
+	tool:DoApply( ent, ctx.ent1, ctx.autorotate, ctx.nocollideall, ctx.ShadowDisable, ctx.physdis, ctx.disablephysgun )
+end
 
-	for key,CurrentEnt in pairs(self.TaggedEnts) do
-		if ( CurrentEnt and CurrentEnt:IsValid() ) then
-			if !(CurrentEnt == Ent2 ) then
-				local CurrentPhys = CurrentEnt:GetPhysicsObject()
-				if ( CurrentPhys:IsValid() && !CurrentEnt:GetParent():IsValid() ) then//parent?
-					if ( CurrentEnt:GetPhysicsObjectCount() < 2 ) then //not a ragdoll
-						if (  util.tobool( nocollide ) && (mode == 1 || mode == 3)) then // not weld/axis/ballsocket or single application
-							local constraint = constraint.NoCollide(CurrentEnt, Ent2, 0, Bone2)
-						end
-						if ( mode == 1 ) then //Apply
-							self:DoApply( CurrentEnt, Ent1, autorotate, nocollideall, ShadowDisable )
-						elseif ( mode == 2 ) then //Rotate
-							//self:SendMessage("Sorry, No entire contraption rotating... yet")
-							//return false//TODO: Entire contrpation rotaton
-						elseif ( mode == 3 ) then //move
-							//self:SendMessage("Sorry, No entire contraption moving... yet")
-							//return false//todo: entire contraption move/snap
-						elseif ( mode == 4 ) then //weld
-							local constr = constraint.Weld( CurrentEnt, Ent2, 0, Bone2, forcelimit,  util.tobool( nocollide ) )
-							self:CreateUndo(constr,"Precision_Weld")
-						elseif ( mode == 5 ) then //doaxis
-							local constr = constraint.Axis( CurrentEnt, Ent2, Bone1, Bone2, LPos1, LPos2, forcelimit, torquelimit, friction, nocollide )
-							self:CreateUndo(constr,"Precision_Axis")
-						elseif ( mode == 6 ) then //ballsocket
-							local constr = constraint.Ballsocket( CurrentEnt, Ent2, 0, Bone2, LPos2, forcelimit, torquelimit, nocollide )
-							self:CreateUndo(constr,"Precision_Ballsocket")
-						elseif ( mode == 7 ) then //adv ballsocket
-							local constr = constraint.AdvBallsocket( CurrentEnt, Ent2, 0, Bone2, LPos1, LPos2, forcelimit, torquelimit, self:GetClientNumber( "XRotMin", -180 ), self:GetClientNumber( "YRotMin", -180 ), self:GetClientNumber( "ZRotMin", -180 ), self:GetClientNumber( "XRotMax", 180 ), self:GetClientNumber( "YRotMax", 180 ), self:GetClientNumber( "ZRotMax", 180 ), self:GetClientNumber( "XRotFric", 0 ), self:GetClientNumber( "YRotFric", 0 ), self:GetClientNumber( "ZRotFric", 0 ), self:GetClientNumber( "FreeMov", 0 ), nocollide )
-							self:CreateUndo(constr,"Precision_Advanced_Ballsocket")
-						elseif ( mode == 8 ) then //slider
-							local constraint0 = constraint.Slider( CurrentEnt, Ent2, 0, Bone2, LPos1, LPos2, width )
-							if (constraint0) then
-								undo.Create("Precision_Slider")
-								if ( self:GetClientNumber( "disablesliderfix" ) == 0 ) then
-									local constraint2 = constraint.AdvBallsocket( Ent1, Ent2, Bone1, Bone2, LPos1, LPos2, 0, 0, 0, -180, -180, 0, 180, 180, 50, 0, 0, 1, 0 )
-									if (constraint2) then
-										undo.AddEntity( constraint2 )
-									end
-									local constraint3 = constraint.AdvBallsocket( Ent1, Ent2, Bone1, Bone2, LPos1, LPos2, 0, 0, -180, 0, -180, 180, 0, 180, 0, 50, 0, 1, 0 )
-									if (constraint3) then
-										undo.AddEntity( constraint3 )
-									end
-									local constraint4 = constraint.AdvBallsocket( Ent1, Ent2, Bone1, Bone2, LPos1, LPos2, 0, 0, -180, -180, 0, 180, 180, 0, 0, 0, 50, 1, 0 )
-									if (constraint4) then
-										undo.AddEntity( constraint4 )
-									end
-								end
-								undo.AddEntity( constraint0 )
-								undo.SetPlayer( self:GetOwner() )
-								undo.Finish()
-								self:GetOwner():AddCleanup( "constraints", constraint0 )
-							end
-						elseif ( mode == 9 ) then //Parent
-							self:DoParent( CurrentEnt, Ent2 )
-						elseif ( mode == 10 && !self.RepairTodo ) then//Repair spaz
-							if ( CurrentEnt:GetCollisionGroup() == COLLISION_GROUP_WORLD ) then
-								CurrentEnt:SetCollisionGroup( COLLISION_GROUP_NONE )
-							elseif ( CurrentEnt:GetCollisionGroup() == COLLISION_GROUP_NONE ) then
-								CurrentEnt:SetCollisionGroup( COLLISION_GROUP_WORLD )
-							end
-								//CurrentPhys:EnableGravity( !CurrentPhys:IsGravityEnabled() )//Can't disable gravity - sliders would go nuts and disappear.	
-							local speeddamp,angledamp = CurrentPhys:GetDamping()
-							if ( speeddamp == 0 && angledamp == 0 ) then
-								CurrentPhys:SetDamping( 5, 5 )
-							elseif ( speeddamp == 5 && angledamp == 5 ) then
-								CurrentPhys:SetDamping( 0, 0 )
-							end
-							CurrentEnt:SetPos(CurrentEnt:GetPos())
-							CurrentPhys:Wake()
-						elseif ( mode == 11 ) then //Removal
-							if ( CLIENT ) then return true end//? should probably be in more places
-							if ( removal_nocollide ) then
-								constraint.RemoveConstraints( CurrentEnt, "NoCollide" )
-								CurrentPhys:EnableCollisions(true)
-							end
-							if ( removal_weld ) then
-								constraint.RemoveConstraints( CurrentEnt, "Weld" )
-							end
-							if ( removal_axis ) then
-								constraint.RemoveConstraints( CurrentEnt, "Axis" )
-							end
-							if ( removal_ballsocket ) then
-								constraint.RemoveConstraints( CurrentEnt, "Ballsocket" )
-							end
-							if ( removal_advballsocket ) then
-								constraint.RemoveConstraints( CurrentEnt, "AdvBallsocket" )
-							end
-							if ( removal_slider ) then
-								constraint.RemoveConstraints( CurrentEnt, "Slider" )
-							end
-							if ( removal_parent) then
-								if ( CurrentEnt:GetParent():IsValid() ) then
-									self:UndoParent( CurrentEnt )
-								end
-							end
-							if ( removal_other ) then
-								constraint.RemoveConstraints( CurrentEnt, "Elastic" )
-								constraint.RemoveConstraints( CurrentEnt, "Hydraulic" )
-								constraint.RemoveConstraints( CurrentEnt, "Keepupright" )
-								constraint.RemoveConstraints( CurrentEnt, "Motor" )
-								constraint.RemoveConstraints( CurrentEnt, "Muscle" )
-								constraint.RemoveConstraints( CurrentEnt, "Pulley" )
-								constraint.RemoveConstraints( CurrentEnt, "Rope" )
-								constraint.RemoveConstraints( CurrentEnt, "Winch" )
-							end
-						end
-						if ( mode <= 8 ) then
-							CurrentPhys:EnableMotion( !freeze )
-							CurrentPhys:Wake()
-						end
-					end
-				end
-			end
+local function HandleWeld( tool, ent, ctx )
+	tool:CreateUndo( constraint.Weld( ent, ctx.ent2, 0, ctx.bone2, ctx.forcelimit, ctx.nc ), "Precision_Weld" )
+end
+
+local function HandleAxis( tool, ent, ctx )
+	tool:CreateUndo( constraint.Axis( ent, ctx.ent2, ctx.bone1, ctx.bone2, ctx.lpos1, ctx.lpos2, ctx.forcelimit, ctx.torquelimit, ctx.friction, ctx.nc ), "Precision_Axis" )
+end
+
+local function HandleBallsocket( tool, ent, ctx )
+	tool:CreateUndo( constraint.Ballsocket( ent, ctx.ent2, 0, ctx.bone2, ctx.lpos2, ctx.forcelimit, ctx.torquelimit, ctx.nc ), "Precision_Ballsocket" )
+end
+
+local function HandleAdvBallsocket( tool, ent, ctx )
+	local c = constraint.AdvBallsocket( ent, ctx.ent2, 0, ctx.bone2, ctx.lpos1, ctx.lpos2,
+		ctx.forcelimit, ctx.torquelimit,
+		ctx.XRotMin, ctx.YRotMin, ctx.ZRotMin,
+		ctx.XRotMax, ctx.YRotMax, ctx.ZRotMax,
+		ctx.XRotFric, ctx.YRotFric, ctx.ZRotFric,
+		ctx.FreeMov, ctx.nc )
+	tool:CreateUndo( c, "Precision_Advanced_Ballsocket" )
+end
+
+local function HandleSlider( tool, ent, ctx )
+	local c0 = constraint.Slider( ent, ctx.ent2, 0, ctx.bone2, ctx.lpos1, ctx.lpos2, ctx.width )
+	if not c0 then return end
+	undo.Create( "Precision_Slider" )
+	if ctx.sliderfix then
+		local c2, c3, c4 = ApplySliderFix( ctx.ent1, ctx.ent2, ctx.bone1, ctx.bone2, ctx.lpos1, ctx.lpos2 )
+		if c2 then undo.AddEntity( c2 ) end
+		if c3 then undo.AddEntity( c3 ) end
+		if c4 then undo.AddEntity( c4 ) end
+	end
+	undo.AddEntity( c0 )
+	undo.SetPlayer( tool:GetOwner() )
+	undo.Finish()
+	tool:GetOwner():AddCleanup( "constraints", c0 )
+end
+
+local function HandleParent( tool, ent, ctx )
+	tool:DoParent( ent, ctx.ent2 )
+end
+
+local function HandleRepair( tool, ent, ctx )
+	if tool.RepairTodo then return end
+	local phys = ent:GetPhysicsObject()
+	if not phys:IsValid() then return end
+	if ent:GetCollisionGroup() == COLLISION_GROUP_WORLD then
+		ent:SetCollisionGroup( COLLISION_GROUP_NONE )
+	elseif ent:GetCollisionGroup() == COLLISION_GROUP_NONE then
+		ent:SetCollisionGroup( COLLISION_GROUP_WORLD )
+	end
+	local sd, ad = phys:GetDamping()
+	if sd == 0 and ad == 0 then phys:SetDamping( 5, 5 )
+	elseif sd == 5 and ad == 5 then phys:SetDamping( 0, 0 ) end
+	phys:Wake()
+end
+
+local function HandleRemove( tool, ent, ctx )
+	local phys = ent:GetPhysicsObject()
+	if ctx.removal_nocollide then
+		constraint.RemoveConstraints( ent, "NoCollide" )
+		phys:EnableCollisions( true )
+	end
+	if ctx.removal_weld          then constraint.RemoveConstraints( ent, "Weld" ) end
+	if ctx.removal_axis          then constraint.RemoveConstraints( ent, "Axis" ) end
+	if ctx.removal_ballsocket    then constraint.RemoveConstraints( ent, "Ballsocket" ) end
+	if ctx.removal_advballsocket then constraint.RemoveConstraints( ent, "AdvBallsocket" ) end
+	if ctx.removal_slider        then constraint.RemoveConstraints( ent, "Slider" ) end
+	if ctx.removal_parent and ent:GetParent():IsValid() then
+		tool:UndoParent( ent )
+	end
+	if ctx.removal_other then
+		for _, t in ipairs{ "Elastic","Hydraulic","Keepupright","Motor","Muscle","Pulley","Rope","Winch" } do
+			constraint.RemoveConstraints( ent, t )
 		end
-		NumApp = NumApp + 1
-	end//Next
-	if ( mode == 1 ) then
-		self:SendMessage( NumApp .. " items targeted for apply." )
-	elseif ( mode == 2 ) then
-		self:SendMessage( NumApp .. " items targeted for rotate." )
-	elseif ( mode == 3 ) then
-		self:SendMessage( NumApp .. " items targeted for move." )
-	elseif ( mode == 4 ) then
-		self:SendMessage( NumApp .. " items targeted for weld." )
-	elseif ( mode == 5 ) then
-		self:SendMessage( NumApp .. " items targeted for axis." )
-	elseif ( mode == 6 ) then
-		self:SendMessage( NumApp .. " items targeted for ballsocket." )
-	elseif ( mode == 7 ) then
-		self:SendMessage( NumApp .. " items targeted for adv. ballsocket." )
-	elseif ( mode == 8 ) then
-		self:SendMessage( NumApp .. " items targeted for slider." )
-	elseif ( mode == 9 ) then
-		self:SendMessage( NumApp .. " items targeted for parenting." )
-	elseif ( mode == 10 ) then
-		self:SendMessage( NumApp .. " items targeted for repair." )
-	elseif ( mode == 11 ) then
-		self:SendMessage( NumApp .. " items targeted for constraint removal." )
 	end
-	
-	
-	if ( mode == 10 ) then
+end
+
+local MODE_HANDLERS = {
+	[MODE_APPLY]    = HandleApply,
+	[MODE_WELD]     = HandleWeld,
+	[MODE_AXIS]     = HandleAxis,
+	[MODE_BSOCK]    = HandleBallsocket,
+	[MODE_ADVBSOCK] = HandleAdvBallsocket,
+	[MODE_SLIDER]   = HandleSlider,
+	[MODE_PARENT]   = HandleParent,
+	[MODE_REPAIR]   = HandleRepair,
+	[MODE_REMOVE]   = HandleRemove,
+}
+
+local function ProcessConstraintEnt( tool, ent, ctx )
+	if not (ent and ent:IsValid()) then return end
+	if ent == ctx.ent2 then return end
+	local phys = ent:GetPhysicsObject()
+	if not phys:IsValid() or ent:GetParent():IsValid() then return end
+	if ent:GetPhysicsObjectCount() >= 2 then return end
+	if ctx.nc and (ctx.mode == MODE_APPLY or ctx.mode == MODE_MOVE) then
+		constraint.NoCollide( ent, ctx.ent2, 0, ctx.bone2 )
+	end
+	local handler = MODE_HANDLERS[ctx.mode]
+	if handler then handler( tool, ent, ctx ) end
+	if ctx.mode <= MODE_SLIDER then
+		phys:EnableMotion( not ctx.freeze )
+		phys:Wake()
+	end
+end
+
+function TOOL:DoConstraint( mode )
+	self:SetStage(0)
+	local ent1, ent2 = self:GetEnt(1), self:GetEnt(2)
+	if not ent1:IsValid() or CLIENT then
+		self:ClearObjects()
+		return false
+	end
+	local ctx = {
+		mode          = mode,
+		ent1          = ent1,
+		ent2          = ent2,
+		bone1         = self:GetBone(1),
+		lpos1         = self:GetLocalPos(1),
+		bone2         = nil,
+		lpos2         = nil,
+		freeze        = util.tobool( self:GetClientNumber( "freeze", 1 ) ),
+		nc            = util.tobool( self:GetClientNumber( "nocollide", 0 ) ),
+		nocollideall  = util.tobool( self:GetClientNumber( "nocollideall", 0 ) ),
+		physdis       = util.tobool( self:GetClientNumber( "physdisable", 0 ) ),
+		ShadowDisable = util.tobool( self:GetClientNumber( "ShadowDisable", 0 ) ),
+		autorotate    = util.tobool( self:GetClientNumber( "autorotate", 1 ) ),
+		disablephysgun = self:GetClientNumber( "allowphysgun" ) == 0,
+		forcelimit    = self:GetClientNumber( "forcelimit", 0 ),
+		torquelimit   = self:GetClientNumber( "torquelimit", 0 ),
+		friction      = self:GetClientNumber( "friction", 0 ),
+		width         = self:GetClientNumber( "width", 1 ),
+		sliderfix     = self:GetClientNumber( "disablesliderfix" ) == 0,
+		XRotMin = self:GetClientNumber( "XRotMin", -180 ), YRotMin = self:GetClientNumber( "YRotMin", -180 ), ZRotMin = self:GetClientNumber( "ZRotMin", -180 ),
+		XRotMax = self:GetClientNumber( "XRotMax",  180 ), YRotMax = self:GetClientNumber( "YRotMax",  180 ), ZRotMax = self:GetClientNumber( "ZRotMax",  180 ),
+		XRotFric = self:GetClientNumber( "XRotFric", 0 ), YRotFric = self:GetClientNumber( "YRotFric", 0 ), ZRotFric = self:GetClientNumber( "ZRotFric", 0 ),
+		FreeMov  = self:GetClientNumber( "FreeMov", 0 ),
+	}
+	if ent2 and (ent2:IsValid() or ent2:IsWorld()) then
+		ctx.bone2 = self:GetBone(2)
+		ctx.lpos2 = self:GetLocalPos(2)
+	end
+	if mode == MODE_REMOVE then
+		ctx.removal_nocollide     = util.tobool( self:GetClientNumber( "removal_nocollide", 1 ) )
+		ctx.removal_weld          = util.tobool( self:GetClientNumber( "removal_weld", 1 ) )
+		ctx.removal_axis          = util.tobool( self:GetClientNumber( "removal_axis", 1 ) )
+		ctx.removal_ballsocket    = util.tobool( self:GetClientNumber( "removal_ballsocket", 1 ) )
+		ctx.removal_advballsocket = util.tobool( self:GetClientNumber( "removal_advballsocket", 1 ) )
+		ctx.removal_slider        = util.tobool( self:GetClientNumber( "removal_slider", 1 ) )
+		ctx.removal_parent        = util.tobool( self:GetClientNumber( "removal_parent", 1 ) )
+		ctx.removal_other         = util.tobool( self:GetClientNumber( "removal_other", 1 ) )
+	end
+
+	local NumApp = 0
+	for _, CurrentEnt in ipairs( self.TaggedEnts ) do
+		ProcessConstraintEnt( self, CurrentEnt, ctx )
+		NumApp = NumApp + 1
+	end
+
+	if MODE_NAMES[mode] then
+		self:SendMessage( NumApp .. " items targeted for " .. MODE_NAMES[mode] .. "." )
+	end
+
+	if mode == MODE_REPAIR then
 		self.RepairTodo = true
 		timer.Simple( 1.0, function()
-		self:ClearSelection()
+			self:ClearSelection()
 		end)
 	else
 		self:ClearSelection()
 	end
-	// Clear the objects so we're ready to go again
 	self:ClearObjects()
 end
 
@@ -402,20 +422,19 @@ function TOOL:SendMessage( message )
 	end
 end
 
-function TOOL:TargetValidity ( trace, Phys ) //TODO: Parented stuff should return 1
-	if ( SERVER && (!util.IsValidPhysicsObject( trace.Entity, trace.PhysicsBone ) || !Phys:IsValid()) ) then
-		local mode = self:GetClientNumber( "mode" )
+function TOOL:TargetValidity ( trace, Phys )
+	if ( SERVER and (not util.IsValidPhysicsObject( trace.Entity, trace.PhysicsBone ) or not Phys:IsValid()) ) then
 		if ( trace.Entity:GetParent():IsValid() ) then
-			return 2//Valid parent, but itself isn't
+			return 2
 		else
-			return 0//No valid phys
+			return 0
 		end
 	elseif ( trace.Entity:IsPlayer() ) then
-		return 0// Don't attach players, or to players
+		return 0
 	elseif ( trace.HitWorld ) then
-		return 1// Only allow second click to be here...
+		return 1
 	else
-		return 3//Everything seems good
+		return 3
 	end
 end
 
@@ -442,39 +461,35 @@ function TOOL:StartRotate()
 	end
 	
 	if IsValid( Phys ) then
-		Phys:EnableMotion( false ) //else it drifts
+		Phys:EnableMotion( false ) --else it drifts
 	end
 	
 	local rotation = self:GetClientNumber( "rotation" )
 	if ( rotation < 0.02 ) then rotation = 0.02 end
-	self.axis = self:GetNormal(1)
-	self.axisY = self.axis:Cross(Ent:GetUp())
-	if self:WithinABit( self.axisY, Vector(0,0,0) ) then
-		self.axisY = self.axis:Cross(Ent:GetForward())
+	local rot = {}
+	rot.axis  = self:GetNormal(1)
+	rot.axisY = rot.axis:Cross(Ent:GetUp())
+	if self:WithinABit( rot.axisY, vector_origin ) then
+		rot.axisY = rot.axis:Cross(Ent:GetForward())
 	end
-	self.axisZ = self.axisY:Cross(self.axis)
-	self.realdegrees = 0
-	self.lastdegrees = -((rotation/2) % rotation)
-	self.realdegreesY = 0
-	self.lastdegreesY = -((rotation/2) % rotation)
-	self.realdegreesZ = 0
-	self.lastdegreesZ = -((rotation/2) % rotation)
-	self.OldPos = self:GetPos(1)//trace.HitPos
+	rot.axisZ = rot.axisY:Cross(rot.axis)
+	rot.real  = 0;  rot.last  = -((rotation/2) % rotation)
+	rot.realY = 0;  rot.lastY = -((rotation/2) % rotation)
+	rot.realZ = 0;  rot.lastZ = -((rotation/2) % rotation)
+	rot.oldPos = self:GetPos(1)
+	self.rot = rot
 end
 
 function TOOL:DoMove()
-	// Get information we're about to use
-	local Norm1, Norm2 = self:GetNormal(1),   self:GetNormal(2)
-	local Phys1, Phys2 = self:GetPhys(1),     self:GetPhys(2)
-	
+	local mode = self:GetClientNumber( "mode" )
+	local Norm1, Norm2 = self:GetNormal(1), self:GetNormal(2)
+	local Phys1 = self:GetPhys(1)
+
 	local Ang1, Ang2 = Norm1:Angle(), (Norm2 * -1):Angle()
 	if self:GetClientNumber( "autorotate" ) == 1 then
-		Ang2.p = (math.Round(Ang2.p/45))*45
-		Ang2.r = (math.Round(Ang2.r/45))*45
-		Ang2.y = (math.Round(Ang2.y/45))*45
+		snap45( Ang2 )
 		Norm2 = Ang2:Forward() * -1
 	end
-
 
 	local oldposu = self:GetEnt(1):GetPos()
 	local oldangles = self:GetEnt(1):GetAngles()
@@ -486,106 +501,64 @@ function TOOL:DoMove()
 		end
 	end
 	if self:GetClientNumber( "moveundo" ) == 1 then
-	undo.Create("Precision Move")
-		undo.SetPlayer(self:GetOwner())
-		undo.AddFunction( MoveUndo, self:GetEnt(1), oldposu, oldangles )
-	undo.Finish()
+		undo.Create("Precision Move")
+			undo.SetPlayer(self:GetOwner())
+			undo.AddFunction( MoveUndo, self:GetEnt(1), oldposu, oldangles )
+		undo.Finish()
 	end
+
+	-- axis setup (shared for both rotate and no-rotate paths)
+	local rot = self.rot or {}
+	rot.axis  = Norm2
+	rot.axisY = rot.axis:Cross(vector_front)
+	if self:WithinABit( rot.axisY, vector_origin ) then
+		rot.axisY = rot.axis:Cross(vector_up)
+	end
+	rot.axisY:Normalize()
+	rot.axisZ = rot.axisY:Cross(rot.axis)
+	rot.axisZ:Normalize()
+	self.rot = rot
 
 	local rotation = self:GetClientNumber( "rotation" )
 	if ( rotation < 0.02 ) then rotation = 0.02 end
-	if ( (self:GetClientNumber( "rotate" ) == 1 && mode != 1) || mode == 2) then//Set axies for rotation mode directions
-		self.axis = Norm2
-		self.axisY = self.axis:Cross(Vector(0,1,0))
-		if self:WithinABit( self.axisY, Vector(0,0,0) ) then
-			self.axisY = self.axis:Cross(Vector(0,0,1))
-		end
-		self.axisY:Normalize()
-		self.axisZ = self.axisY:Cross(self.axis)
-		self.axisZ:Normalize()
-		self.realdegrees = 0
-		self.lastdegrees = -((rotation/2) % rotation)
-		self.realdegreesY = 0
-		self.lastdegreesY = -((rotation/2) % rotation)
-		self.realdegreesZ = 0
-		self.lastdegreesZ = -((rotation/2) % rotation)
-	else
-		self.axis = Norm2
-		self.axisY = self.axis:Cross(Vector(0,1,0))
-		if self:WithinABit( self.axisY, Vector(0,0,0) ) then
-			self.axisY = self.axis:Cross(Vector(0,0,1))
-		end
-		self.axisY:Normalize()
-		self.axisZ = self.axisY:Cross(self.axis)
-		self.axisZ:Normalize()
+	if ( (self:GetClientNumber( "rotate" ) == 1 and mode ~= 1) or mode == 2 ) then
+		rot.real  = 0;  rot.last  = -((rotation/2) % rotation)
+		rot.realY = 0;  rot.lastY = -((rotation/2) % rotation)
+		rot.realZ = 0;  rot.lastZ = -((rotation/2) % rotation)
 	end
 
 
 
-	local TargetAngle = Phys1:AlignAngles( Ang1, Ang2 )//Get angle Phys1 would be at if difference between Ang1 and Ang2 was added
+	local TargetAngle = Phys1:AlignAngles( Ang1, Ang2 )--Get angle Phys1 would be at if difference between Ang1 and Ang2 was added
 
 
 	if self:GetClientNumber( "autorotate" ) == 1 then
-		TargetAngle.p = (math.Round(TargetAngle.p/45))*45
-		TargetAngle.r = (math.Round(TargetAngle.r/45))*45
-		TargetAngle.y = (math.Round(TargetAngle.y/45))*45
+		snap45( TargetAngle )
 	end
 
 	Phys1:SetAngles( TargetAngle )
 
-
 	local NewOffset = math.Clamp( self:GetClientNumber( "offset" ), -5000, 5000 )
-	local offsetpercent		= self:GetClientNumber( "offsetpercent" ) == 1
-	if ( offsetpercent ) then
-		local  Ent2  = self:GetEnt(2)
-		local glower = Ent2:OBBMins()
-		local gupper = Ent2:OBBMaxs()
-		local height = math.abs(gupper.z - glower.z) -0.5
-		if self:WithinABit(Norm2,Ent2:GetForward()) then
-			height = math.abs(gupper.x - glower.x)-0.5
-		elseif self:WithinABit(Norm2,Ent2:GetRight()) then
-			height = math.abs(gupper.y - glower.y)-0.5
-		end
-		NewOffset = NewOffset / 100
-		NewOffset = NewOffset * height
+	local offsetpercent = self:GetClientNumber( "offsetpercent" ) == 1
+	if offsetpercent then
+		NewOffset = NewOffset / 100 * self:GetFaceDepth( self:GetEnt(2), Norm2 )
 	end
 	Norm2 = Norm2 * (-0.0625 + NewOffset)
-	local TargetPos = self:GetPos(2) + (Phys1:GetPos() - self:GetPos(1)) + (Norm2)
-	//self:SetPos(2)
-
-	// Set the position
-
+	local TargetPos = self:GetPos(2) + (Phys1:GetPos() - self:GetPos(1)) + Norm2
 	Phys1:SetPos( TargetPos )
 	Phys1:EnableMotion( false )
-
-	// Wake up the physics object so that the entity updates
 	Phys1:Wake()
 end
 
+local function flipchan(v) v = v - 128; return v < 0 and v + 256 or v end
 function TOOL:ToggleColor( CurrentEnt )
-	color = CurrentEnt:GetColor()
-	color["a"] = color["a"] - 128
-	if ( color["a"] < 0 ) then
-		color["a"] = color["a"] + 256
-	end
-	color["r"] = color["r"] - 128
-	if ( color["r"] < 0 ) then
-		color["r"] = color["r"] + 256
-	end
-	color["g"] = color["g"] - 128
-	if ( color["g"] < 0 ) then
-		color["g"] = color["g"] + 256
-	end
-	color["b"] = color["b"] - 128
-	if ( color["b"] < 0 ) then
-		color["b"] = color["b"] + 256
-	end
+	local color = CurrentEnt:GetColor()
+	color.r = flipchan(color.r)
+	color.g = flipchan(color.g)
+	color.b = flipchan(color.b)
+	color.a = flipchan(color.a)
 	CurrentEnt:SetColor( color )
-	if ( color["a"] == 255 ) then
-		CurrentEnt:SetRenderMode( 0 )
-	else
-		CurrentEnt:SetRenderMode( 1 )
-	end
+	CurrentEnt:SetRenderMode( color.a == 255 and 0 or 1 )
 end
 
 function TOOL:ClearSelection()
@@ -593,8 +566,7 @@ function TOOL:ClearSelection()
 		self:UndoRepairToggle()
 	end
 	if ( self.TaggedEnts ) then
-		local color
-		for key,CurrentEnt in pairs(self.TaggedEnts) do
+		for _, CurrentEnt in ipairs(self.TaggedEnts) do
 			if ( CurrentEnt and CurrentEnt:IsValid() ) then
 				local CurrentPhys = CurrentEnt:GetPhysicsObject()
 				if ( CurrentPhys:IsValid() ) then
@@ -609,13 +581,12 @@ end
 function TOOL:SelectEnts(StartEnt, AllConnected)
 	self:ClearSelection()
 	if ( CLIENT ) then return end
-	local color
 	if ( AllConnected == 1 ) then
 		local NumApp = 0
-		EntsTab = {}
-		ConstsTab = {}
+		local EntsTab = {}
+		local ConstsTab = {}
 		GetAllEnts(StartEnt, self.TaggedEnts, EntsTab, ConstsTab)
-		for key,CurrentEnt in pairs(self.TaggedEnts) do
+		for _, CurrentEnt in ipairs(self.TaggedEnts) do
 			if ( CurrentEnt and CurrentEnt:IsValid() ) then
 				local CurrentPhys = CurrentEnt:GetPhysicsObject()
 				if ( CurrentPhys:IsValid() ) then
@@ -638,46 +609,42 @@ function TOOL:SelectEnts(StartEnt, AllConnected)
 end
 
 function TOOL:LeftClick( trace )
-	local stage = self:GetStage()//0 = started, 1 = moving/second target, 2 = rotation?
+	local stage = self:GetStage()--0 = started, 1 = moving/second target, 2 = rotation?
 	local mode = self:GetClientNumber( "mode" )
-	local moving = ( mode == 3 || (self:GetClientNumber( "move" ) == 1 && mode >= 3 && mode <= 8 ) )
+	local moving = ( mode == 3 or (self:GetClientNumber( "move" ) == 1 and mode >= 3 and mode <= 8 ) )
 	local rotating = ( self:GetClientNumber( "rotate" ) == 1 )
 	local Phys = trace.Entity:GetPhysicsObjectNum( trace.PhysicsBone )
 
 	
-	if ( stage == 0 ) then//first click - choose a target.
+	if ( stage == 0 ) then--first click - choose a target.
 		if ( self:TargetValidity(trace, Phys) <= 1 ) then
-			return false//No phys or hit world
+			return false--No phys or hit world
 		end
 		self:SetObject( 1, trace.Entity, trace.HitPos, Phys, trace.PhysicsBone, trace.HitNormal )
 		
-		if (self:GetClientNumber( "entirecontrap" ) == 1 || mode == 10 ) then
+		if (self:GetClientNumber( "entirecontrap" ) == 1 or mode == 10 ) then
 			self:SelectEnts(trace.Entity,1)
 		else
 			self:SelectEnts(trace.Entity,0)
 		end
-		if ( mode == 1 || mode == 10 || mode == 11 ) then //Don't care about stage, always apply.
+		if mode == 1 or mode == 10 or mode == 11 then
 			self:DoConstraint(mode)
+		elseif mode == 9 then
+			self:SetStage(1)
+		elseif moving then
+			self:StartGhostEntity( trace.Entity )
+			self:SetStage(1)
+		elseif mode == 2 then
+			self:StartRotate()
+			self:SetStage(2)
 		else
-			if ( mode == 9 ) then
-				self:SetStage(1)
-			else
-				if ( moving ) then//Moving
-					self:StartGhostEntity( trace.Entity )
-					self:SetStage(1)
-				elseif ( mode == 2 ) then//Straight to rotate
-					self:StartRotate()
-					self:SetStage(2)
-				else
-					self:SetStage(1)
-				end
-			end
+			self:SetStage(1)
 		end
-	elseif ( stage == 1 ) then//Second click
+	elseif ( stage == 1 ) then--Second click
 		self:SetObject( 2, trace.Entity, trace.HitPos, Phys, trace.PhysicsBone, trace.HitNormal )
 		
 		if ( self:GetEnt(1) == self:GetEnt(2) ) then
-			SavedPos = self:GetPos(2)
+			self.SavedPos = self:GetPos(2)
 		end
 		if ( mode == 9 ) then
 			self:DoConstraint(mode)
@@ -687,9 +654,9 @@ function TOOL:LeftClick( trace )
 					self:ReleaseGhostEntity()
 					return true
 				end
-				if ( SERVER && !game.SinglePlayer() ) then
+				if ( SERVER and not game.SinglePlayer() ) then
 					self:ReleaseGhostEntity()
-					//return true
+					--return true
 				end
 				self:DoMove()
 			end
@@ -700,45 +667,31 @@ function TOOL:LeftClick( trace )
 				self:DoConstraint(mode)
 			end
 		end
-	elseif ( stage == 2 ) then//Done rotate
+	elseif ( stage == 2 ) then--Done rotate
 		self:DoConstraint(mode)
 	end
 	return true
 end
 
 function TOOL:WithinABit( v1, v2 )
-	local tol = 0.1
-	local da = v1.x-v2.x
-	local db = v1.y-v2.y
-	local dc = v1.z-v2.z
-	if da < tol && da > -tol && db < tol && db > -tol && dc < tol && dc > -tol then
-		return true
-	else
-		da = v1.x+v2.x
-		db = v1.y+v2.y
-		dc = v1.z+v2.z
-		if da < tol && da > -tol && db < tol && db > -tol && dc < tol && dc > -tol then
-			return true
-		else
-			return false
-		end
-	end
+	local tol = 0.01 -- 0.1^2
+	return (v1 - v2):LengthSqr() < tol or (v1 + v2):LengthSqr() < tol
 end
 
 if ( SERVER ) then
 	
 	function GetAllEnts( Ent, OrderedEntList, EntsTab, ConstsTab )
-		if ( Ent and Ent:IsValid() ) and ( !EntsTab[ Ent:EntIndex() ] ) then
+		if ( Ent and Ent:IsValid() ) and ( not EntsTab[ Ent:EntIndex() ] ) then
 			EntsTab[ Ent:EntIndex() ] = Ent
 			table.insert(OrderedEntList, Ent)
-			if ( !constraint.HasConstraints( Ent ) ) then return OrderedEntList end
+			if ( not constraint.HasConstraints( Ent ) ) then return OrderedEntList end
 			for key, ConstraintEntity in pairs( Ent.Constraints ) do
-				if ( !ConstsTab[ ConstraintEntity ] ) then
+				if ( not ConstsTab[ ConstraintEntity ] ) then
 					ConstsTab[ ConstraintEntity ] = true
 					local ConstTable = ConstraintEntity:GetTable()
 					for i=1, 6 do
 						local e = ConstTable[ "Ent"..i ]
-						if ( e and e:IsValid() ) and ( !EntsTab[ e:EntIndex() ] ) then
+						if ( e and e:IsValid() ) and ( not EntsTab[ e:EntIndex() ] ) then
 							GetAllEnts( e, OrderedEntList, EntsTab, ConstsTab )
 						end
 					end
@@ -754,7 +707,7 @@ if ( SERVER ) then
 			if ( Ent and Ent:IsValid() ) then
 				local MyTable = constraint.GetTable( Ent )
 				for key, Constraint in pairs( MyTable ) do
-					if ( !ConstsTab[ Constraint.Constraint ] ) then
+					if ( not ConstsTab[ Constraint.Constraint ] ) then
 						ConstsTab[ Constraint.Constraint ] = Constraint
 					end
 				end
@@ -766,14 +719,14 @@ end
 
 function TOOL:UpdateCustomGhost( ghost, player, offset )
 	
-	// Ghost is identically buggy to that of easyweld...  welding two frozen props and two unfrozen props yields different ghosts even if identical allignment
+	-- Ghost is identically buggy to that of easyweld...  welding two frozen props and two unfrozen props yields different ghosts even if identical allignment
 
 	if (ghost == nil) then return end
-	if (!ghost:IsValid()) then ghost = nil return end
+	if (not ghost:IsValid()) then return end
 
 	local tr = util.GetPlayerTrace( player, player:GetAimVector() )
 	local trace = util.TraceLine( tr )
-	if (!trace.Hit) then return end
+	if (not trace.Hit) then return end
 
 	local Ang1, Ang2 = self:GetNormal(1):Angle(), (trace.HitNormal * -1):Angle()
 	local TargetAngle = self:GetEnt(1):AlignAngles( Ang1, Ang2 )
@@ -781,28 +734,13 @@ function TOOL:UpdateCustomGhost( ghost, player, offset )
 	self.GhostEntity:SetPos( self:GetEnt(1):GetPos() )
 	
 	if self:GetClientNumber( "autorotate" ) == 1 then
-		TargetAngle.p = (math.Round(TargetAngle.p/45))*45
-		TargetAngle.r = (math.Round(TargetAngle.r/45))*45
-		TargetAngle.y = (math.Round(TargetAngle.y/45))*45
+		snap45( TargetAngle )
 	end
 	self.GhostEntity:SetAngles( TargetAngle )
 
 	local TraceNormal = trace.HitNormal
-
-	local offsetpercent		= self:GetClientNumber( "offsetpercent" ) == 1
-	local NewOffset = offset
-	if ( offsetpercent ) then
-		local glower = trace.Entity:OBBMins()
-		local gupper = trace.Entity:OBBMaxs()
-		local height = math.abs(gupper.z - glower.z) -0.5
-		if self:WithinABit(TraceNormal,trace.Entity:GetForward()) then
-			height = math.abs(gupper.x - glower.x) -0.5
-		elseif self:WithinABit(TraceNormal,trace.Entity:GetRight()) then
-			height = math.abs(gupper.y - glower.y) -0.5
-		end
-		NewOffset = NewOffset / 100
-		NewOffset = NewOffset * height
-	end
+	local offsetpercent = self:GetClientNumber( "offsetpercent" ) == 1
+	local NewOffset = offsetpercent and (offset / 100 * self:GetFaceDepth( trace.Entity, TraceNormal )) or offset
 
 	local TranslatedPos = ghost:LocalToWorld( self:GetLocalPos(1) )
 	local TargetPos = trace.HitPos + (self:GetEnt(1):GetPos() - TranslatedPos) + (TraceNormal*NewOffset)
@@ -812,100 +750,72 @@ end
 
 
 function TOOL:Think()
-	//if CLIENT then return end
 	local pl = self:GetOwner()
 	local wep = pl:GetActiveWeapon()
-	if not wep:IsValid() or wep:GetClass() != "gmod_tool" or pl:GetInfo("gmod_toolmode") != "precision" then return end
-		
+	if not wep:IsValid() or wep:GetClass() ~= "gmod_tool" or pl:GetInfo("gmod_toolmode") ~= "precision" then return end
+
 	if (self:NumObjects() < 1) then return end
 	local Ent1 = self:GetEnt(1)
 	if ( SERVER ) then
-		if ( !Ent1:IsValid() ) then
+		if ( not Ent1:IsValid() ) then
 			self:ClearObjects()
 			return
 		end
 	end
-	local mode = self:GetClientNumber( "mode" )
+	local mode    = self:GetClientNumber( "mode" )
+	local move    = self:GetClientNumber( "move" ) == 1
+	local rotate  = (self:GetClientNumber( "rotate" ) == 1 and mode ~= 1) or mode == 2
+	local offset  = math.Clamp( self:GetClientNumber( "offset" ), -5000, 5000 )
 
-	if self:NumObjects() == 1 && mode != 2 then
-		if ( (self:GetClientNumber( "move" ) == 1 && mode >= 3) || mode == 3 ) then
-			if ( mode <= 8 ) then//no move = no ghost in parent mode
-				local offset = math.Clamp( self:GetClientNumber( "offset" ), -5000, 5000 )
+	if self:NumObjects() == 1 and mode ~= 2 then
+		if ( (move and mode >= 3) or mode == 3 ) then
+			if ( mode <= 8 ) then
 				self:UpdateCustomGhost( self.GhostEntity, self:GetOwner(), offset )
 			end
 		end
 	else
-		local rotate = (self:GetClientNumber( "rotate" ) == 1 && mode != 1) || mode == 2
-		if ( SERVER && rotate && mode <= 8 ) then
-			local offset = math.Clamp( self:GetClientNumber( "offset" ), -5000, 5000 )
+		if ( SERVER and rotate and mode <= 8 ) then
 
 			local Phys1 = self:GetPhys(1)
 
-			local cmd = self:GetOwner():GetCurrentCommand()
+			local cmd = pl:GetCurrentCommand()
 
-			local rotation		= self:GetClientNumber( "rotation" )
-			if ( rotation < 0.02 ) then rotation = 0.02 end
+			local rotation = self:GetClientNumber( "rotation" )
+			if rotation < 0.02 then rotation = 0.02 end
 			local degrees = cmd:GetMouseX() * 0.02
 
-			local newdegrees = 0
-			local changedegrees = 0
+			local rot = self.rot
+			local axisKey = pl:KeyDown( IN_RELOAD ) and "Y" or (pl:KeyDown( IN_ATTACK2 ) and "Z" or "")
+			local realKey, lastKey = "real" .. axisKey, "last" .. axisKey
+			local real = rot[realKey] + degrees
+			local newdegrees    = real - ((real + rotation/2) % rotation)
+			local changedegrees = rot[lastKey] - newdegrees
+			rot[realKey] = real
+			rot[lastKey] = newdegrees
+			Phys1:SetAngles( Phys1:RotateAroundAxis( rot["axis" .. axisKey], changedegrees ) )
 
-			local angle = 0
-			if( self:GetOwner():KeyDown( IN_RELOAD ) ) then
-				self.realdegreesY = self.realdegreesY + degrees
-				newdegrees =  self.realdegreesY - ((self.realdegreesY + (rotation/2)) % rotation)
-				changedegrees = self.lastdegreesY - newdegrees
-				self.lastdegreesY = newdegrees
-				angle = Phys1:RotateAroundAxis( self.axisY , changedegrees )
-			elseif( self:GetOwner():KeyDown( IN_ATTACK2 ) ) then
-				self.realdegreesZ = self.realdegreesZ + degrees
-				newdegrees =  self.realdegreesZ - ((self.realdegreesZ + (rotation/2)) % rotation)
-				changedegrees = self.lastdegreesZ - newdegrees
-				self.lastdegreesZ = newdegrees
-				angle = Phys1:RotateAroundAxis( self.axisZ , changedegrees )
-			else
-				self.realdegrees = self.realdegrees + degrees
-				newdegrees =  self.realdegrees - ((self.realdegrees + (rotation/2)) % rotation)
-				changedegrees = self.lastdegrees - newdegrees
-				self.lastdegrees = newdegrees
-				angle = Phys1:RotateAroundAxis( self.axis , changedegrees )
-			end
-			Phys1:SetAngles( angle )
-
-			if ( ( self:GetClientNumber( "move" ) == 1 && mode >= 3) || mode == 3 ) then
+			if ( ( move and mode >= 3) or mode == 3 ) then
 				local WPos2 = self:GetPos(2)
 				local Ent2 = self:GetEnt(2)
-				// Move so spots join up
+				-- Move so spots join up
 				local Norm2 = self:GetNormal(2)
 
-				local NewOffset = offset
-				local offsetpercent	= self:GetClientNumber( "offsetpercent" ) == 1
-				if ( offsetpercent ) then
-					local glower = Ent2:OBBMins()
-					local gupper = Ent2:OBBMaxs()
-					local height = math.abs(gupper.z - glower.z) -0.5
-					if self:WithinABit(Norm2,Ent2:GetForward()) then
-						height = math.abs(gupper.x - glower.x) -0.5
-					elseif self:WithinABit(Norm2,Ent2:GetRight()) then
-						height = math.abs(gupper.y - glower.y) -0.5
-					end
-					NewOffset = NewOffset / 100
-					NewOffset = NewOffset * height
-				end
+				local offsetpercent = self:GetClientNumber( "offsetpercent" ) == 1
+				local NewOffset = offsetpercent and (offset / 100 * self:GetFaceDepth(Ent2, Norm2)) or offset
 
 				Norm2 = Norm2 * (-0.0625 + NewOffset)
-				local TargetPos = Vector(0,0,0)
+				local TargetPos
 				if ( self:GetEnt(1) == self:GetEnt(2) ) then
-	//////////////////////////////////////////
-					TargetPos = SavedPos + (Phys1:GetPos() - self:GetPos(1)) + (Norm2)
+	------------------------------------------
+					TargetPos = self.SavedPos + (Phys1:GetPos() - self:GetPos(1)) + (Norm2)
 				else
 					TargetPos = WPos2 + (Phys1:GetPos() - self:GetPos(1)) + (Norm2)
 				end
 				Phys1:SetPos( TargetPos )
 			else
-				// Move so rotating on axis
+				-- Move so rotating on axis
 
-				local TargetPos = (Phys1:GetPos() - self:GetPos(1)) + self.OldPos
+				local TargetPos = (Phys1:GetPos() - self:GetPos(1)) + self.rot.oldPos
 				Phys1:SetPos( TargetPos )
 			end
 			Phys1:Wake()
@@ -913,38 +823,20 @@ function TOOL:Think()
 	end
 end
 
+local NUDGE_DIR = { [-1] = "pushed.", [1] = "pulled." }
+
 function TOOL:Nudge( trace, direction )
-	if (!trace.Entity:IsValid() || trace.Entity:IsPlayer() ) then return false end
+	if not trace.Entity:IsValid() or trace.Entity:IsPlayer() then return false end
 	local Phys1 = trace.Entity:GetPhysicsObjectNum( trace.PhysicsBone )
-	local offsetpercent		= self:GetClientNumber( "nudgepercent" ) == 1
-	local offset		= self:GetClientNumber( "nudge", 100 )
+	local offsetpercent = self:GetClientNumber( "nudgepercent" ) == 1
+	local offset = self:GetClientNumber( "nudge", 100 )
 	local max = 8192
-	if ( offsetpercent != 1 ) then
-		if ( offset > max ) then
-			offset = max
-		elseif ( offset < -max ) then
-			offset = -max
-		end
-	end
-	//if ( offset == 0 ) then offset = 1 end
-	local NewOffset = offset
-	if ( offsetpercent ) then
-		local glower = trace.Entity:OBBMins()
-		local gupper = trace.Entity:OBBMaxs()
-		local height = math.abs(gupper.z - glower.z) -0.5
-		if self:WithinABit(trace.HitNormal,trace.Entity:GetForward()) then
-			height = math.abs(gupper.x - glower.x)-0.5
-		elseif self:WithinABit(trace.HitNormal,trace.Entity:GetRight()) then
-			height = math.abs(gupper.y - glower.y)-0.5
-		end
-		NewOffset = NewOffset / 100
-		local cap = math.floor(max / height)//No more than max units.
-		if ( NewOffset > cap ) then
-			NewOffset = cap
-		elseif ( NewOffset < -cap ) then
-			NewOffset = -cap
-		end
-		NewOffset = NewOffset * height
+	local NewOffset
+	if offsetpercent then
+		local height = self:GetFaceDepth( trace.Entity, trace.HitNormal )
+		NewOffset = math.Clamp( offset / 100, -max / height, max / height ) * height
+	else
+		NewOffset = math.Clamp( offset, -max, max )
 	end
 
 	if ( self:GetClientNumber( "entirecontrap" ) == 1 ) then
@@ -953,12 +845,12 @@ function TOOL:Nudge( trace, direction )
 		local EntsTab = {}
 		local ConstsTab = {}
 		GetAllEnts(trace.Entity, TargetEnts, EntsTab, ConstsTab)
-		for key,CurrentEnt in pairs(TargetEnts) do
+		for _, CurrentEnt in ipairs(TargetEnts) do
 			if ( CurrentEnt and CurrentEnt:IsValid() ) then
 				local CurrentPhys = CurrentEnt:GetPhysicsObject()
 				if ( CurrentPhys:IsValid() ) then
 
-					/*if ( self:GetClientNumber( "nudgeundo" ) == 1 ) then
+					--[[if ( self:GetClientNumber( "nudgeundo" ) == 1 ) then
 						local oldpos = CurrentPhys:GetPos()
 						local function NudgeUndo( Undo, Entity, oldpos )
 							if CurrentEnt:IsValid() then
@@ -969,12 +861,12 @@ function TOOL:Nudge( trace, direction )
 							undo.SetPlayer(self:GetOwner())
 							undo.AddFunction( NudgeUndo, CurrentEnt, oldpos )
 						undo.Finish()
-					end*/// todo: all in 1 undo for mass nudging
+					end]]-- todo: all in 1 undo for mass nudging
 
 					local TargetPos = CurrentPhys:GetPos() + trace.HitNormal * NewOffset * direction
 					CurrentPhys:SetPos( TargetPos )
 					CurrentPhys:Wake()
-					if (CurrentEnt:GetMoveType() == 0 ) then //phys disabled, so move manually
+					if (CurrentEnt:GetMoveType() == 0 ) then --phys disabled, so move manually
 						CurrentEnt:SetPos( TargetPos )
 					end
 
@@ -982,13 +874,7 @@ function TOOL:Nudge( trace, direction )
 			end
 			NumApp = NumApp + 1
 		end
-		if ( direction == -1 ) then
-			self:SendMessage( NumApp .. " items pushed." )
-		elseif ( direction == 1 ) then
-			self:SendMessage( NumApp .. " items pulled." )
-		else
-			self:SendMessage( NumApp .. " items nudged." )
-		end
+		self:SendMessage( NumApp .. " items " .. (NUDGE_DIR[direction] or "nudged.") )
 	else
 		if ( self:GetClientNumber( "nudgeundo" ) == 1 ) then
 			local oldpos = Phys1:GetPos()
@@ -1008,13 +894,7 @@ function TOOL:Nudge( trace, direction )
 		if ( trace.Entity:GetMoveType() == 0 ) then
 			trace.Entity:SetPos( TargetPos )
 		end
-		if ( direction == -1 ) then
-			self:SendMessage( "target pushed." )
-		elseif ( direction == 1 ) then
-			self:SendMessage( "target pulled." )
-		else
-			self:SendMessage( "target nudged." )
-		end
+		self:SendMessage( "target " .. (NUDGE_DIR[direction] or "nudged.") )
 	end
 	return true
 end
@@ -1022,7 +902,7 @@ end
 function TOOL:RightClick( trace )
 	local rotate = self:GetClientNumber( "rotate" ) == 1
 	local mode = self:GetClientNumber( "mode" )
-	if ( (mode == 2 && self:NumObjects() == 1) || (rotate && self:NumObjects() == 2 ) ) then
+	if ( (mode == 2 and self:NumObjects() == 1) or (rotate and self:NumObjects() == 2 ) ) then
 		if ( CLIENT ) then return false end
 	else
 		if ( CLIENT ) then return true end
@@ -1033,7 +913,7 @@ end
 function TOOL:Reload( trace )
 	local rotate = self:GetClientNumber( "rotate" ) == 1
 	local mode = self:GetClientNumber( "mode" )
-	if ( (mode == 2 && self:NumObjects() == 1) || (rotate && self:NumObjects() == 2 ) ) then
+	if ( (mode == 2 and self:NumObjects() == 1) or (rotate and self:NumObjects() == 2 ) ) then
 		if ( CLIENT ) then return false end
 	else
 		if ( CLIENT ) then return true end
@@ -1043,7 +923,7 @@ end
 
 if CLIENT then
 
-	language.Add( "Tool.precision.name", "Precision Tool 0.98e" )
+	language.Add( "tool.precision.name", "Precision Tool" )
 	language.Add( "Tool.precision.desc", "Accurately moves/constrains objects" )
 	language.Add( "Tool.precision.0", "Primary: Move/Apply | Secondary: Push | Reload: Pull" )
 	language.Add( "Tool.precision.1", "Target the second item. If enabled, this will move the first item.  (Swap weps to cancel)" )
@@ -1060,7 +940,7 @@ if CLIENT then
 	language.Add("Undone.precision.advanced.ballsocket", "Undone Precision Advanced Ballsocket")
 	language.Add("Undone.precision.slider", "Undone Precision Slider")
 
-	local showgenmenu = 0//Seems to hide often, probably for the best
+	local showgenmenu = 0--Seems to hide often, probably for the best
 
 	local function AddDefControls( Panel )
 		Panel:ClearControls()
@@ -1109,7 +989,7 @@ if CLIENT then
 			}
 		})
 
-		//Panel:AddControl( "Label", { Text = "Secondary attack pushes, Reload pulls by this amount:", Description	= "Phx 1x is 47.45, Small tiled cube is 11.8625 and thin is 3 exact units" }  )
+		--Panel:AddControl( "Label", { Text = "Secondary attack pushes, Reload pulls by this amount:", Description	= "Phx 1x is 47.45, Small tiled cube is 11.8625 and thin is 3 exact units" }  )
 		Panel:AddControl( "Slider",  { Label	= "Push/Pull Amount",
 					Type	= "Float",
 					Min		= 1,
@@ -1123,21 +1003,21 @@ if CLIENT then
 
 		local user = LocalPlayer():GetInfoNum( "precision_user", 0 )
 		local mode = LocalPlayer():GetInfoNum( "precision_mode", 0 )
-		//Panel:AddControl( "Label", { Text = "Primary attack uses the tool's main mode.", Description	= "Select a mode and configure the options, be sure to try new things out!" }  )
+		--Panel:AddControl( "Label", { Text = "Primary attack uses the tool's main mode.", Description	= "Select a mode and configure the options, be sure to try new things out!" }  )
 
 		local list = vgui.Create("DListView")
 
-		//17 per item + 16 for title
-		local height = 203 //All 11 shown
+		--17 per item + 16 for title
+		local height = 203 --All 11 shown
 		if ( user < 2 ) then
-			height = 135 //7 shown
+			height = 135 --7 shown
 		elseif ( user < 3 ) then
-			height = 170 //9 shown
+			height = 170 --9 shown
 		end
 		
 
 		list:SetSize(30,height)
-		//list:SizeToContents()
+		--list:SizeToContents()
 		list:AddColumn("Tool Mode")
 		list:SetMultiSelect(false)
 		function list:OnRowSelected(LineID, line)
@@ -1146,74 +1026,39 @@ if CLIENT then
 			end
 		end
 
-		if ( mode == 1 ) then
-			list:AddLine(" 1 ->Apply<- (Directly apply settings to target)")
-		else
-			list:AddLine(" 1   Apply   (Directly apply settings to target)")
-		end
-		if ( mode == 2 ) then
-			list:AddLine(" 2 ->Rotate<- (Turn an object without moving it)")
-		else
-			list:AddLine(" 2   Rotate   (Turn an object without moving it)")
-		end
-		if ( mode == 3 ) then
-			list:AddLine(" 3 ->Move<- (Snap objects together - Great for building!)")
-		else
-			list:AddLine(" 3   Move   (Snap objects together - Great for building!)")
-		end
-		if ( mode == 4 ) then
-			list:AddLine(" 4 ->Weld<-")
-		else
-			list:AddLine(" 4   Weld")
-		end
-		if ( mode == 5 ) then
-			list:AddLine(" 5 ->Axis<-")
-		else
-			list:AddLine(" 5   Axis")
-		end
-		if ( mode == 6 ) then
-			list:AddLine(" 6 ->Ballsocket<-")
-		else
-			list:AddLine(" 6   Ballsocket")
-		end
-		if ( user >= 2 ) then
-			if ( mode == 7 ) then
-				list:AddLine(" 7 ->Adv Ballsocket<-")
-			else
-				list:AddLine(" 7   Adv Ballsocket")
+		local LIST_MODES = {
+			-- { id, label, description, min_user_level }
+			{ 1,  "Apply",          "Directly apply settings to target",          1 },
+			{ 2,  "Rotate",         "Turn an object without moving it",           1 },
+			{ 3,  "Move",           "Snap objects together - Great for building!", 1 },
+			{ 4,  "Weld",           "",                                            1 },
+			{ 5,  "Axis",           "",                                            1 },
+			{ 6,  "Ballsocket",     "",                                            1 },
+			{ 7,  "Adv Ballsocket", "",                                            2 },
+			{ 8,  "Slider",         "",                                            2 },
+			{ 9,  "Parent",         "Like a solid weld, but without object collision", 3 },
+			{ 10, "Repair",         "Attempts to fix a flailing contraption",     3 },
+			{ 11, "Removal",        "Undoes constraints from target",              1 },
+		}
+		for _, m in ipairs(LIST_MODES) do
+			if user >= m[4] then
+				local num, label, desc = string.format("%2d", m[1]), m[2], m[3]
+				if mode == m[1] then
+					list:AddLine(num .. " ->" .. label .. "<-" .. (desc ~= "" and " (" .. desc .. ")" or ""))
+				else
+					list:AddLine(num .. "   " .. label .. (desc ~= "" and "   (" .. desc .. ")" or ""))
+				end
 			end
-			if ( mode == 8 ) then
-				list:AddLine(" 8 ->Slider<-")
-			else
-				list:AddLine(" 8   Slider")
-			end
-		end
-		if ( user >= 3 ) then
-			if ( mode == 9 ) then
-				list:AddLine(" 9 ->Parent<- (Like a solid weld, but without object collision)")
-			else
-				list:AddLine(" 9   Parent   (Like a solid weld, but without object collision)")
-			end
-			if ( mode == 10 ) then
-				list:AddLine("10 ->Repair<- (Attempts to fix a flailing contraption)")
-			else
-				list:AddLine("10   Repair   (Attempts to fix a flailing contraption)")
-			end
-		end
-		if ( mode == 11 ) then
-			list:AddLine("11 ->Removal<- (Undoes constraints from target)")
-		else
-			list:AddLine("11   Removal   (Undoes constraints from target)")
 		end
 		list:SortByColumn(1)
 		Panel:AddItem(list)
 
-		if ( mode >= 4 && mode <= 8 ) then
+		if ( mode >= 4 and mode <= 8 ) then
 			Panel:AddControl( "Checkbox", { Label = "Move Target? ('Easy' constraint mode)", Command = "precision_move", Description = "Uncheck this to apply the constraint without altering positions." } )
 		end
-		if (  mode >= 3 && mode <= 8 ) then
+		if (  mode >= 3 and mode <= 8 ) then
 			Panel:AddControl( "Checkbox", { Label = "Rotate Target? (Rotation after moving)", Command = "precision_rotate", Description = "Uncheck this to remove the extra click for rotation. Handy for speed building." } )
-			//Panel:AddControl( "Label", { Text = "This is the distance from touching of the targeted props after moving:", Description	= "Use 0 mostly, % takes the second prop's width." }  )
+			--Panel:AddControl( "Label", { Text = "This is the distance from touching of the targeted props after moving:", Description	= "Use 0 mostly, % takes the second prop's width." }  )
 			Panel:AddControl( "Slider",  { Label	= "Snap Distance",
 					Type	= "Float",
 					Min		= 0,
@@ -1222,7 +1067,7 @@ if CLIENT then
 					Description = "Distance offset between joined props.  Type in negative to inset when moving."}	 )
 			Panel:AddControl( "Checkbox", { Label = "Snap distance as Percent (%) of target's depth", Command = "precision_offsetpercent", Description = "Unchecked = Exact units, Checked = takes % of width from second prop" } )
 		end
-		if ( mode >= 2 && mode <= 8 ) then
+		if ( mode >= 2 and mode <= 8 ) then
 			Panel:AddControl( "Slider",  { Label	= "Rotation Snap (Degrees)",
 					Type	= "Float",
 					Min		= 0.02,
@@ -1233,13 +1078,13 @@ if CLIENT then
 		if ( mode <= 8 ) then
 			Panel:AddControl( "Checkbox", { Label = "Freeze Target", Command = "precision_freeze", Description = "Freeze props when this tool is used" } )
 
-			if ( mode >= 3 && mode <= 8 ) then
+			if ( mode >= 3 and mode <= 8 ) then
 				Panel:AddControl( "Checkbox", { Label = "No Collide Targets", Command = "precision_nocollide", Description = "Nocollide pairs of props when this tool is used. Note: No current way to remove this constraint when used alone."  } )
 			end
 		end
 
-		if ( user >= 2 || mode == 1 ) then
-			if ( (mode >= 3 && mode <= 8) || mode == 1 ) then
+		if ( user >= 2 or mode == 1 ) then
+			if ( (mode >= 3 and mode <= 8) or mode == 1 ) then
 				Panel:AddControl( "Checkbox", { Label = "Auto-align to world (nearest 45 degrees)", Command = "precision_autorotate", Description = "Rotates to the nearest world axis (similar to holding sprint and use with physgun)"  } )
 			end
 
@@ -1249,25 +1094,25 @@ if CLIENT then
 		end
 
 		if ( user >= 3 ) then
-			if ( mode == 1 ) then //apply
+			if ( mode == 1 ) then --apply
 				Panel:AddControl( "Checkbox", { Label = "Only Collide with Player", Command = "precision_nocollideall", Description = "Nocollides the first prop to everything and the world (except players collide with it). Warning: don't let it fall away through the world."  } )
 				Panel:AddControl( "Checkbox", { Label = "Disable Physics on object", Command = "precision_physdisable", Description = "Disables physics on the first prop (gravity, being shot etc won't effect it)"  } )
 				Panel:AddControl( "Checkbox", { Label = "Adv: Allow Physgun on PhysDisable objects", Command = "precision_allowphysgun", Description = "Disabled to stop accidents, use if you want to be able to manually move props after phyics disabling them (may break clipboxes)."  } )
 				
-				//Panel:AddControl( "Checkbox", { Label = "Drag", Command = "precision_drag", Description = ""  } )
+				--Panel:AddControl( "Checkbox", { Label = "Drag", Command = "precision_drag", Description = ""  } )
 			end
-			if ( mode == 9 ) then //parent
+			if ( mode == 9 ) then --parent
 				Panel:AddControl( "Checkbox", { Label = "Adv: Allow Physgun on Parented objects", Command = "precision_allowphysgun", Description = "Disabled to stop accidents, use this if you want to play with the parenting hierarchy etc."  } )
 			end
 		end
 		if ( user >= 2 ) then
-			if ( mode != 2 && mode != 3 && mode != 10 ) then //todo: entire contrap move/rotate support
+			if ( mode ~= 2 and mode ~= 3 and mode ~= 10 ) then --todo: entire contrap move/rotate support
 				Panel:AddControl( "Checkbox", { Label = "Entire Contraption! (Everything connected to target)", Command = "precision_entirecontrap", Description = "For mass constraining or removal or nudging or applying of things. Yay generic."  } )
 			end
 		end
 
 		if ( user >= 2 ) then
-			if ( (mode >= 4 && mode <= 7) ) then //breakable constraint
+			if ( (mode >= 4 and mode <= 7) ) then --breakable constraint
 				Panel:AddControl( "Slider",  { Label	= "Force Breakpoint",
 						Type	= "Float",
 						Min		= 0.0,
@@ -1277,7 +1122,7 @@ if CLIENT then
 			end
 
 
-			if ( mode == 5 || mode == 6 || mode == 7 ) then //axis or ballsocket
+			if ( mode == 5 or mode == 6 or mode == 7 ) then --axis or ballsocket
 				Panel:AddControl( "Slider",  { Label	= "Torque Breakpoint",
 						Type	= "Float",
 						Min		= 0.0,
@@ -1287,7 +1132,7 @@ if CLIENT then
 			end
 		end
 
-		if ( mode == 5 ) then //axis
+		if ( mode == 5 ) then --axis
 			Panel:AddControl( "Slider",  { Label	= "Axis Friction",
 					Type	= "Float",
 					Min		= 0.0,
@@ -1296,7 +1141,7 @@ if CLIENT then
 					Description = "Turning resistance, this is best at 0 in most cases to conserve energy"}	 )
 		end
 
-		if ( mode ==7 ) then //adv ballsocket
+		if ( mode ==7 ) then --adv ballsocket
 			Panel:AddControl( "Slider",  { Label	= "X Rotation Minimum",
 					Type	= "Float",
 					Min		= -180,
@@ -1363,7 +1208,7 @@ if CLIENT then
 			Panel:AddControl( "Checkbox", { Label = "Free Movement", Command = "precision_FreeMov", Description = "Only lock relative rotation, not position?"  } )
 		end
 
-		if ( mode == 8 ) then //slider
+		if ( mode == 8 ) then --slider
 			Panel:AddControl( "Slider",  { Label	= "Slider Width",
 					Type	= "Float",
 					Min		= 0.0,
@@ -1375,7 +1220,7 @@ if CLIENT then
 			Panel:AddControl( "Label", { Text = "Stabilisation is separate X/Y/Z adv. ballsockets; it makes it far less prone to rotation triggered spaz, but the difference is only noticeable sometimes as it's still just as prone to spaz caused by drifting.", Description	= "Due to lack of working descriptions at time of coding" }  )
 		end
 
-		if ( mode == 9 ) then //parent
+		if ( mode == 9 ) then --parent
 			Panel:AddControl( "Label", { Text = "Parenting Notes:", Description	= "Due to lack of working descriptions at time of coding" }  )
 			Panel:AddControl( "Label", { Text = "Parenting objects is most similar to a very strong weld, but it stops most interaction on the first object when you attach it to the second.  Players can walk on it, but it will fall through players.  It will not collide with objects or the world.  It will also not cause any extra physics lag/spaz.  Try it out on a test object, and decide if it's useful to you!", Description	= "Due to lack of working descriptions at time of coding" }  )
 
@@ -1384,13 +1229,13 @@ if CLIENT then
 			Panel:AddControl( "Label", { Text = "Possible issues:  Remove constraints first to avoid spaz. Duplicating or such may cause the collision model to become separated.  Best to test it if in doubt.", Description	= "Why must labels cause menu flicker? D:" }  )
 		end
 		
-		if ( mode == 10 ) then //repair
+		if ( mode == 10 ) then --repair
 			Panel:AddControl( "Label", { Text = "Repair mode", Description	= "" }  )
 			Panel:AddControl( "Label", { Text = "Usage: When a contraption is going crazy, colliding, making rubbing noises.", Description	= "" }  )
 			Panel:AddControl( "Label", { Text = "What it does: Temporarily toggles collisions, allowing things that are bent out of shape to pop back.", Description	= "" }  )
 			Panel:AddControl( "Label", { Text = "Warning: No guarantees.  This may turn things inside-out or make things worse depending on the situation.", Description	= "" }  )
 		end
-		if ( mode == 11 ) then //removal
+		if ( mode == 11 ) then --removal
 			Panel:AddControl( "Label", { Text = "This mode will remove:", Description	= "" }  )
 			Panel:AddControl( "Checkbox", { Label = "Nocollide", Command = "precision_removal_nocollide", Description = "" } )
 			Panel:AddControl( "Checkbox", { Label = "Weld", Command = "precision_removal_weld", Description = "" } )
@@ -1430,10 +1275,10 @@ if CLIENT then
 
 		Panel:AddControl( "ListBox", params )
 
-			//Panel:AddControl( "Label", { Text = "General Tool Options:", Description	= "Note: These don't save with presets." }  )
+			--Panel:AddControl( "Label", { Text = "General Tool Options:", Description	= "Note: These don't save with presets." }  )
 			Panel:AddControl( "Checkbox", { Label = "Enable tool feedback messages?", Command = "precision_enablefeedback", Description = "Toggle for feedback messages incase they get annoying"  } )
 			Panel:AddControl( "Checkbox", { Label = "On = Feedback in Chat, Off = Centr Scrn", Command = "precision_chatfeedback", Description = "Chat too cluttered? Can have messages centre screen instead"  } )
-			//Panel:AddControl( "Checkbox", { Label = "Hide Menu Tips?", Command = "precision_hidehints", Description = "Streamline the menu once you're happy with using the tool."  } )
+			--Panel:AddControl( "Checkbox", { Label = "Hide Menu Tips?", Command = "precision_hidehints", Description = "Streamline the menu once you're happy with using the tool."  } )
 			Panel:AddControl( "Checkbox", { Label = "Add Push/Pull to Undo List", Command = "precision_nudgeundo", Description = "For if you're in danger of nudging somthing to where you can't reach it"  } )
 			Panel:AddControl( "Checkbox", { Label = "Add Movement to Undo List", Command = "precision_moveundo", Description = "So you don't have to secondary fire with nocollide to undo mistakes"  } )
 			Panel:AddControl( "Checkbox", { Label = "Add Rotation to Undo List", Command = "precision_rotateundo", Description = "So you can find the exact rotation value easier"  } )
@@ -1448,131 +1293,50 @@ if CLIENT then
 
 
 
+	local MODE_DEFAULTS = {
+		[1] = { freeze="1", autorotate="1", ShadowDisable="0", nocollideall="0", physdisable="0", allowphysgun="0", entirecontrap="0" },
+		[2] = { rotation="15", freeze="1", entirecontrap="0" },
+		[3] = { rotate="1", offset="0", offsetpercent="1", rotation="15", freeze="1", nocollide="1", autorotate="1", entirecontrap="0" },
+		[4] = { move="1", rotate="1", offset="0", offsetpercent="1", rotation="15", freeze="1", nocollide="1", autorotate="0", entirecontrap="0", forcelimit="0" },
+		[5] = { move="1", rotate="1", offset="0", offsetpercent="1", rotation="15", freeze="1", nocollide="1", autorotate="0", entirecontrap="0", forcelimit="0", torquelimit="0", friction="0" },
+		[6] = { move="1", rotate="1", offset="0", offsetpercent="1", rotation="15", freeze="1", nocollide="1", autorotate="0", entirecontrap="0", forcelimit="0", torquelimit="0" },
+		[7] = { move="0", rotate="1", offset="0", offsetpercent="1", rotation="15", freeze="1", nocollide="1", autorotate="0", entirecontrap="0", forcelimit="0", torquelimit="0",
+		        XRotMin="0", XRotMax="0", YRotMin="0", YRotMax="0", ZRotMin="0", ZRotMax="0", XRotFric="0", YRotFric="0", ZRotFric="0", FreeMov="1" },
+		[8] = { move="1", rotate="1", offset="0", offsetpercent="1", rotation="15", freeze="1", nocollide="0", autorotate="0", entirecontrap="0", width="1", disablesliderfix="0" },
+		[9] = { allowphysgun="0", entirecontrap="0" },
+	}
+
 	local function precision_defaults()
-		local mode = LocalPlayer():GetInfoNum( "precision_mode", 3 )
-		if mode  == 1 then
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_autorotate", "1")
-			RunConsoleCommand("precision_ShadowDisable", "0")
-			RunConsoleCommand("precision_nocollideall", "0")
-			RunConsoleCommand("precision_physdisable", "0")
-			RunConsoleCommand("precision_allowphysgun", "0")
-			RunConsoleCommand("precision_entirecontrap", "0")
-		elseif mode == 2 then
-			RunConsoleCommand("precision_rotation", "15")
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_entirecontrap", "0")
-		elseif mode == 3 then
-			RunConsoleCommand("precision_rotate", "1")
-			RunConsoleCommand("precision_offset", "0")
-			RunConsoleCommand("precision_offsetpercent", "1")
-			RunConsoleCommand("precision_rotation", "15")
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_nocollide", "1")
-			RunConsoleCommand("precision_autorotate", "1")
-			RunConsoleCommand("precision_entirecontrap", "0")
-		elseif mode == 4 then
-			RunConsoleCommand("precision_move", "1")
-			RunConsoleCommand("precision_rotate", "1")
-			RunConsoleCommand("precision_offset", "0")
-			RunConsoleCommand("precision_offsetpercent", "1")
-			RunConsoleCommand("precision_rotation", "15")
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_nocollide", "1")
-			RunConsoleCommand("precision_autorotate", "0")
-			RunConsoleCommand("precision_entirecontrap", "0")
-			RunConsoleCommand("precision_forcelimit", "0")
-		elseif mode == 5 then
-			RunConsoleCommand("precision_move", "1")
-			RunConsoleCommand("precision_rotate", "1")
-			RunConsoleCommand("precision_offset", "0")
-			RunConsoleCommand("precision_offsetpercent", "1")
-			RunConsoleCommand("precision_rotation", "15")
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_nocollide", "1")
-			RunConsoleCommand("precision_autorotate", "0")
-			RunConsoleCommand("precision_entirecontrap", "0")
-			RunConsoleCommand("precision_forcelimit", "0")
-			RunConsoleCommand("precision_torquelimit", "0")
-			RunConsoleCommand("precision_friction", "0")
-		elseif mode == 6 then
-			RunConsoleCommand("precision_move", "1")
-			RunConsoleCommand("precision_rotate", "1")
-			RunConsoleCommand("precision_offset", "0")
-			RunConsoleCommand("precision_offsetpercent", "1")
-			RunConsoleCommand("precision_rotation", "15")
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_nocollide", "1")
-			RunConsoleCommand("precision_autorotate", "0")
-			RunConsoleCommand("precision_entirecontrap", "0")
-			RunConsoleCommand("precision_forcelimit", "0")
-			RunConsoleCommand("precision_torquelimit", "0")
-		elseif mode == 7 then
-			RunConsoleCommand("precision_move", "0")
-			RunConsoleCommand("precision_rotate", "1")
-			RunConsoleCommand("precision_offset", "0")
-			RunConsoleCommand("precision_offsetpercent", "1")
-			RunConsoleCommand("precision_rotation", "15")
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_nocollide", "1")
-			RunConsoleCommand("precision_autorotate", "0")
-			RunConsoleCommand("precision_entirecontrap", "0")
-			RunConsoleCommand("precision_forcelimit", "0")
-			RunConsoleCommand("precision_torquelimit", "0")
-			RunConsoleCommand("precision_XRotMin", "0")
-			RunConsoleCommand("precision_XRotMax", "0")
-			RunConsoleCommand("precision_YRotMin", "0")
-			RunConsoleCommand("precision_YRotMax", "0")
-			RunConsoleCommand("precision_ZRotMin", "0")
-			RunConsoleCommand("precision_ZRotMax", "0")
-			RunConsoleCommand("precision_XRotFric", "0")
-			RunConsoleCommand("precision_YRotFric", "0")
-			RunConsoleCommand("precision_ZRotFric", "0")
-			RunConsoleCommand("precision_FreeMov", "1")
-		elseif mode == 8 then
-			RunConsoleCommand("precision_move", "1")
-			RunConsoleCommand("precision_rotate", "1")
-			RunConsoleCommand("precision_offset", "0")
-			RunConsoleCommand("precision_offsetpercent", "1")
-			RunConsoleCommand("precision_rotation", "15")
-			RunConsoleCommand("precision_freeze", "1")
-			RunConsoleCommand("precision_nocollide", "0")
-			RunConsoleCommand("precision_autorotate", "0")
-			RunConsoleCommand("precision_entirecontrap", "0")
-			RunConsoleCommand("precision_width", "1")
-			RunConsoleCommand("precision_disablesliderfix", "0")
-		elseif mode == 9 then
-			RunConsoleCommand("precision_allowphysgun", "0")
-			RunConsoleCommand("precision_entirecontrap", "0")
+		local d = MODE_DEFAULTS[ LocalPlayer():GetInfoNum( "precision_mode", 3 ) ]
+		if d then
+			for cvar, val in pairs(d) do
+				RunConsoleCommand( "precision_" .. cvar, val )
+			end
 		end
 		precision_updatecpanel()
 	end
 	concommand.Add( "precision_defaultrestore", precision_defaults )
 
 	local function precision_genmenu()
-		if ( showgenmenu == 1 ) then
-			showgenmenu = 0
-		else
-			showgenmenu = 1
-		end
+		showgenmenu = 1 - showgenmenu
 		precision_updatecpanel()
 	end
 	concommand.Add( "precision_generalmenu", precision_genmenu )
 	
 
-	function precision_setmode( player, tool, args )
-		if LocalPlayer():GetInfoNum( "precision_mode", 3 ) != args[1] then
+	local function precision_setmode( player, tool, args )
+		if LocalPlayer():GetInfoNum( "precision_mode", 3 ) ~= tonumber(args[1]) then
 			RunConsoleCommand("precision_mode", args[1])
-			timer.Simple(0.05, function() precision_updatecpanel() end ) 
+			timer.Simple(0.05, function() precision_updatecpanel() end )
 		end
 	end
 	concommand.Add( "precision_setmode", precision_setmode )
 
 
-	function precision_setuser( player, tool, args )
-		if LocalPlayer():GetInfoNum( "precision_user", 3 ) != args[1] then
+	local function precision_setuser( player, tool, args )
+		if LocalPlayer():GetInfoNum( "precision_user", 3 ) ~= tonumber(args[1]) then
 			RunConsoleCommand("precision_user", args[1])
-			timer.Simple(0.05, function() precision_updatecpanel() end ) 
+			timer.Simple(0.05, function() precision_updatecpanel() end )
 		end
 	end
 	concommand.Add( "precision_setuser", precision_setuser )
@@ -1580,8 +1344,8 @@ if CLIENT then
 
 	function precision_updatecpanel()
 		local Panel = controlpanel.Get( "precision" )
-		if (!Panel) then return end
-		//custom panel building ( wtf does Panel:AddDefaultControls() get it's defaults from? )
+		if (not Panel) then return end
+		--custom panel building ( wtf does Panel:AddDefaultControls() get it's defaults from? )
 		AddDefControls( Panel )
 	end
 	concommand.Add( "precision_updatecpanel", precision_updatecpanel )
@@ -1619,8 +1383,8 @@ if CLIENT then
 		local stage = self:GetStage()
 		if ( stage == 2 ) then
 			return true
-		//elseif ( iNum > 0 && self:GetClientNumber("mode") == 2 ) then
-		//	return true
+		--elseif ( iNum > 0 and self:GetClientNumber("mode") == 2 ) then
+		--	return true
 		end
 		return false
 	end

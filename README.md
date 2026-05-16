@@ -1,9 +1,7 @@
-precision-tool -v0.98
+precision-tool -v1.0
 ==============
 
-This doesn't have any reasons to be updated to much ;)
-
-If you would like to contribute, fork it out and do some pull requests!  Lets keep this tool going!
+If you would like to contribute, fork it and do some pull requests.
 
 [img]http://imagizer.imageshack.com/img540/5958/VbngJW.jpg[/img]
 
