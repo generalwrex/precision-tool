@@ -1,3 +1,25 @@
+Precision 1.1:
+Split: Code moved into lua/precision_tool/ (sh_util, sv_selection, sv_actions, cl_menu); the stool file only holds the tool itself.
+Fixed: Mode list mapped rows to the wrong mode when some modes were hidden (Removal row selected Advanced Ballsocket).
+Fixed: Tool description and stage hints used capitalised language keys and did not show; undo names did not match their "Undone_" phrases (one was misspelt "Nrecision Nudge").
+Fixed: Axis/Ballsocket/Adv. Ballsocket got a boolean nocollide instead of a number.
+Fixed: Slider stabilisers were attached to the first entity only.
+Fixed: Snapping a prop to a point on itself put it in the wrong place.
+Fixed: Percentage offset against the world used the whole map as the face depth; it is now 0.
+Fixed: Rotation no longer drifts the clicked points apart, and does no physics work while idle.
+Fixed: Entire-contraption walk was recursive and overflowed the stack on big contraptions; it is now iterative.
+Fixed: Entire contraption ignored prop protection; props you may not tool are skipped and reported.
+Fixed: Selection colours/render modes are restored exactly, also when the player dies or disconnects.
+Fixed: Breaking a parent loop (A->B->A) raised a Lua error (called a missing UndoParent); removal mode now unparents too.
+Fixed: Apply mode re-enabled physics on props it did not disable.
+Fixed: Repair mode restores the exact collision group and damping, once.
+Fixed: If the first prop is removed mid-operation, its selection highlight is cleared too.
+Fixed: Nudge on thin props, and NaN/inf values from convars or console commands, could move props out of the map.
+Changed: One undo entry per click (not one per constraint); constraints count toward sbox_maxconstraints.
+Changed: Nudge undo covers every prop moved, including whole contraptions.
+Changed: Presets no longer store personal preferences (user level, feedback, undo options).
+Changed: Parented or physics-disabled props can only be used as the first target in Apply and Remove.
+
 Precision 1.0:
 Refactor: Broke DoConstraint into per-mode handler functions with dispatch table.
 Refactor: All cvar reads collected into a ctx object at start of DoConstraint.

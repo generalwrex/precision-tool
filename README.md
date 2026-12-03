@@ -1,7 +1,18 @@
-precision-tool -v1.0
+precision-tool -v1.1
 ==============
 
 If you would like to contribute, fork it and do some pull requests.
+
+Code layout
+-----------
+
+    lua/weapons/gmod_tool/stools/precision.lua  the tool: convars, clicks, move/rotate, ghost
+    lua/precision_tool/sh_util.lua              shared constants, input sanitising, snap maths
+    lua/precision_tool/sv_selection.lua         server: contraption walk, prop protection, highlight
+    lua/precision_tool/sv_actions.lua           server: per-mode actions, constraints, undo, nudge
+    lua/precision_tool/cl_menu.lua              client: language, control panel, console commands
+
+Helper modules live outside `stools/`, because Garry's Mod loads every file in that folder as a tool.
 
 [img]http://imagizer.imageshack.com/img540/5958/VbngJW.jpg[/img]
 
